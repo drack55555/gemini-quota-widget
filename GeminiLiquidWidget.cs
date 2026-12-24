@@ -32,11 +32,12 @@ namespace GeminiLiquidWidget
     {
         public double X = double.NaN;
         public double Y = double.NaN;
-        public int Size = 140;
-        public double Opacity = 0.96;
+        public int Size = 164;
+        public double Opacity = 0.98;
         public string ActiveBucket = "5h";
         public bool Topmost = true;
         public bool ClickThrough = false;
+        public bool AutoHideFullscreen = true;
 
         private static string ConfigPath
         {
@@ -68,7 +69,7 @@ namespace GeminiLiquidWidget
                 bool bv;
                 if (TryGetDouble(d, "x", out dv)) cfg.X = dv;
                 if (TryGetDouble(d, "y", out dv)) cfg.Y = dv;
-                if (TryGetInt(d, "size", out iv) && iv >= 90 && iv <= 240) cfg.Size = iv;
+                if (TryGetInt(d, "size", out iv) && iv >= 110 && iv <= 320) cfg.Size = iv;
                 if (TryGetDouble(d, "opacity", out dv) && dv >= 0.3 && dv <= 1.0) cfg.Opacity = dv;
                 if (d.ContainsKey("activeBucket") && d["activeBucket"] != null)
                 {
@@ -77,6 +78,7 @@ namespace GeminiLiquidWidget
                 }
                 if (TryGetBool(d, "topmost", out bv)) cfg.Topmost = bv;
                 if (TryGetBool(d, "clickThrough", out bv)) cfg.ClickThrough = bv;
+                if (TryGetBool(d, "autoHideFullscreen", out bv)) cfg.AutoHideFullscreen = bv;
             }
             catch
             {
@@ -101,6 +103,7 @@ namespace GeminiLiquidWidget
                 d["activeBucket"] = ActiveBucket;
                 d["topmost"] = Topmost;
                 d["clickThrough"] = ClickThrough;
+                d["autoHideFullscreen"] = AutoHideFullscreen;
                 JavaScriptSerializer ser = new JavaScriptSerializer();
                 File.WriteAllText(path, ser.Serialize(d), new UTF8Encoding(false));
             }
@@ -391,14 +394,15 @@ namespace GeminiLiquidWidget
 
     internal sealed class LiquidBubble
     {
-        public double X;        // normalized [-1, 1] inside sphere
-        public double Y;        // normalized [0, 1] from bottom of sphere
+        public double X;        // normalized [0, 1] across wave width
+        public double Y;        // normalized [0, 1] above bottom base
         public double Radius;   // normalized radius
         public double Speed;    // vertical units/sec
         public double WobbleAmp;
         public double WobbleFreq;
         public double Phase;
         public double Alpha;
+        public bool IsMist;     // floats above crest as energy droplet
     }
 
     internal sealed class LiquidOrbControl : FrameworkElement
@@ -417,7 +421,7 @@ namespace GeminiLiquidWidget
         private double _rechargeGlow = 0.0;
         private double _drainPulse = 0.0;
         private double _spinPhase = 0.0;
-        private double _scanPhase = 0.0;
+        private double _pulsePhase = 0.0;
         private string _activeLabel = "5H";
         private bool _isLoading = true;
         private bool _hasError = false;
@@ -425,29 +429,32 @@ namespace GeminiLiquidWidget
         private bool _isHovered = false;
         private bool _hasInitialData = false;
 
-        // Cached cyber-tech typefaces
+        // Cached modern clean typefaces
         private readonly Typeface _mainTypeface = new Typeface(
-            new WpfFontFamily("Consolas"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+            new WpfFontFamily("Segoe UI"), FontStyles.Normal, FontWeights.ExtraBold, FontStretches.Normal);
         private readonly Typeface _subTypeface = new Typeface(
             new WpfFontFamily("Consolas"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
 
         public LiquidOrbControl()
         {
-            for (int i = 0; i < 20; i++)
-                _bubbles.Add(SpawnBubble(true));
+            for (int i = 0; i < 26; i++)
+                _bubbles.Add(SpawnBubble(true, i >= 18));
         }
 
-        private LiquidBubble SpawnBubble(bool randomY)
+        private LiquidBubble SpawnBubble(bool randomY, bool isMist)
         {
             LiquidBubble b = new LiquidBubble();
-            b.X = (_rng.NextDouble() * 1.72) - 0.86;
-            b.Y = randomY ? _rng.NextDouble() * 0.92 : 0.02 + _rng.NextDouble() * 0.06;
-            b.Radius = 0.016 + _rng.NextDouble() * 0.032;
-            b.Speed = 0.09 + _rng.NextDouble() * 0.16;
-            b.WobbleAmp = 0.012 + _rng.NextDouble() * 0.030;
-            b.WobbleFreq = 2.0 + _rng.NextDouble() * 2.8;
+            b.IsMist = isMist;
+            b.X = 0.14 + _rng.NextDouble() * 0.72;
+            b.Y = randomY
+                ? (isMist ? 0.15 + _rng.NextDouble() * 0.75 : _rng.NextDouble() * 0.85)
+                : (isMist ? Math.Max(0.08, _currentLevel) : 0.02 + _rng.NextDouble() * 0.05);
+            b.Radius = isMist ? (0.007 + _rng.NextDouble() * 0.011) : (0.008 + _rng.NextDouble() * 0.014);
+            b.Speed = isMist ? (0.09 + _rng.NextDouble() * 0.14) : (0.07 + _rng.NextDouble() * 0.12);
+            b.WobbleAmp = 0.012 + _rng.NextDouble() * 0.024;
+            b.WobbleFreq = 1.9 + _rng.NextDouble() * 2.5;
             b.Phase = _rng.NextDouble() * Math.PI * 2.0;
-            b.Alpha = 0.28 + _rng.NextDouble() * 0.45;
+            b.Alpha = isMist ? (0.50 + _rng.NextDouble() * 0.42) : (0.35 + _rng.NextDouble() * 0.45);
             return b;
         }
 
@@ -463,18 +470,18 @@ namespace GeminiLiquidWidget
                 if (diff > 0.002)
                 {
                     _rechargeGlow = 1.0;
-                    _energy = Math.Min(1.0, _energy + 0.75);
+                    _energy = Math.Min(1.0, _energy + 0.85);
                 }
                 else if (diff < -0.002)
                 {
                     _drainPulse = 1.0;
-                    _energy = Math.Min(1.0, _energy + 0.60);
+                    _energy = Math.Min(1.0, _energy + 0.65);
                 }
             }
             else if (!_hasInitialData)
             {
-                _energy = 0.8;
-                _rechargeGlow = 0.7;
+                _energy = 0.85;
+                _rechargeGlow = 0.75;
             }
 
             _hasInitialData = true;
@@ -493,14 +500,14 @@ namespace GeminiLiquidWidget
         public void AddHorizontalImpulse(double deltaPixels)
         {
             double clamped = Math.Max(-40, Math.Min(40, deltaPixels));
-            _sloshVelocity += clamped * 0.022;
-            _energy = Math.Min(1.0, _energy + Math.Abs(clamped) * 0.018);
+            _sloshVelocity += clamped * 0.024;
+            _energy = Math.Min(1.0, _energy + Math.Abs(clamped) * 0.020);
         }
 
         public void TriggerRipple()
         {
             _energy = 1.0;
-            _rechargeGlow = 0.85;
+            _rechargeGlow = 0.9;
         }
 
         public void Step(double dt)
@@ -508,34 +515,35 @@ namespace GeminiLiquidWidget
             if (dt <= 0) return;
             if (dt > 0.05) dt = 0.05;
 
-            double lerpRate = 1.0 - Math.Exp(-3.4 * dt);
+            double lerpRate = 1.0 - Math.Exp(-3.0 * dt);
             _currentLevel += (_targetLevel - _currentLevel) * lerpRate;
             _secondaryCurrent += (_secondaryTarget - _secondaryCurrent) * lerpRate;
 
-            double springK = 38.0;
-            double damping = 5.0;
+            double springK = 34.0;
+            double damping = 4.6;
             double acc = -springK * _sloshTilt - damping * _sloshVelocity;
             _sloshVelocity += acc * dt;
             _sloshTilt += _sloshVelocity * dt;
-            if (_sloshTilt > 0.32) _sloshTilt = 0.32;
-            if (_sloshTilt < -0.32) _sloshTilt = -0.32;
+            if (_sloshTilt > 0.30) _sloshTilt = 0.30;
+            if (_sloshTilt < -0.30) _sloshTilt = -0.30;
 
-            _energy = Math.Max(0.0, _energy - dt * 0.55);
-            _rechargeGlow = Math.Max(0.0, _rechargeGlow - dt * 0.48);
-            _drainPulse = Math.Max(0.0, _drainPulse - dt * 0.65);
+            _energy = Math.Max(0.0, _energy - dt * 0.50);
+            _rechargeGlow = Math.Max(0.0, _rechargeGlow - dt * 0.45);
+            _drainPulse = Math.Max(0.0, _drainPulse - dt * 0.60);
 
-            _wavePhase += dt * (2.6 + _energy * 2.8);
-            _spinPhase += dt * 4.0;
-            _scanPhase = (_scanPhase + dt * 0.38) % 1.0;
+            _wavePhase += dt * (2.45 + _energy * 2.9);
+            _spinPhase += dt * 3.8;
+            _pulsePhase += dt * 1.9;
 
-            double speedBoost = 1.0 + _rechargeGlow * 1.5 + _energy * 0.6;
+            double speedBoost = 1.0 + _rechargeGlow * 1.6 + _energy * 0.65;
             for (int i = 0; i < _bubbles.Count; i++)
             {
                 LiquidBubble b = _bubbles[i];
                 b.Y += b.Speed * speedBoost * dt;
                 b.Phase += b.WobbleFreq * dt;
-                if (b.Y > _currentLevel - 0.02 || b.Y > 0.98)
-                    _bubbles[i] = SpawnBubble(false);
+                double limit = b.IsMist ? Math.Min(0.98, _currentLevel + 0.32) : Math.Max(0.08, _currentLevel - 0.02);
+                if (b.Y > limit)
+                    _bubbles[i] = SpawnBubble(false, b.IsMist);
             }
 
             InvalidateVisual();
@@ -561,88 +569,138 @@ namespace GeminiLiquidWidget
             return WpfColor.FromArgb(al, r, g, bl);
         }
 
-        private void GetCyberPalette(double level, out WpfColor crest, out WpfColor top, out WpfColor bottom, out WpfColor accent)
+        private void GetAuroraPalette(double level, out WpfColor crest, out WpfColor frontTop, out WpfColor frontBot, out WpfColor midColor, out WpfColor backColor)
         {
-            // Neon Crimson / Glitch Magenta (critical < 25%)
-            WpfColor critCrest = WpfColor.FromRgb(255, 190, 210);
-            WpfColor critTop = WpfColor.FromRgb(255, 42, 109);
-            WpfColor critBot = WpfColor.FromRgb(120, 12, 52);
-            WpfColor critAcc = WpfColor.FromRgb(255, 42, 109);
+            // Critical (< 30%): Laser Neon Red -> Radioactive Orange -> Hot Pink
+            WpfColor cCrest = WpfColor.FromRgb(255, 240, 232);
+            WpfColor cTop = WpfColor.FromRgb(255, 23, 68);
+            WpfColor cBot = WpfColor.FromRgb(255, 85, 0);
+            WpfColor cMid = WpfColor.FromRgb(255, 0, 110);
+            WpfColor cBack = WpfColor.FromRgb(255, 45, 0);
 
-            // Neon Cyber Gold / Electric Amber (25% - 55%)
-            WpfColor midCrest = WpfColor.FromRgb(254, 249, 195);
-            WpfColor midTop = WpfColor.FromRgb(252, 238, 10);
-            WpfColor midBot = WpfColor.FromRgb(194, 65, 12);
-            WpfColor midAcc = WpfColor.FromRgb(0, 240, 255);
+            // Mid (30% - 60%): Pure Cyberpunk Hot Neon Magenta -> Electric Pink -> Neon Violet (ZERO blue!)
+            WpfColor mCrest = WpfColor.FromRgb(255, 235, 250);
+            WpfColor mTop = WpfColor.FromRgb(255, 28, 247);     // #FF1CF7
+            WpfColor mBot = WpfColor.FromRgb(157, 0, 255);      // #9D00FF
+            WpfColor mMid = WpfColor.FromRgb(255, 0, 128);      // #FF0080
+            WpfColor mBack = WpfColor.FromRgb(255, 102, 0);     // subtle neon sunset rim
 
-            // Neon Cyan / Cyber Aqua (> 55%)
-            WpfColor hiCrest = WpfColor.FromRgb(207, 250, 254);
-            WpfColor hiTop = WpfColor.FromRgb(0, 240, 255);
-            WpfColor hiBot = WpfColor.FromRgb(6, 78, 148);
-            WpfColor hiAcc = WpfColor.FromRgb(255, 42, 109);
+            // High (> 60%): Radioactive Neon Lime -> Acid Matrix Green -> Electric Mint (ZERO blue!)
+            WpfColor hCrest = WpfColor.FromRgb(242, 255, 214);
+            WpfColor hTop = WpfColor.FromRgb(57, 255, 20);      // #39FF14
+            WpfColor hBot = WpfColor.FromRgb(0, 214, 108);      // #00D66C
+            WpfColor hMid = WpfColor.FromRgb(204, 255, 0);      // #CCFF00
+            WpfColor hBack = WpfColor.FromRgb(0, 255, 135);     // #00FF87
 
-            // Electric Acid Mint (near full > 85%)
-            WpfColor fullCrest = WpfColor.FromRgb(220, 255, 245);
-            WpfColor fullTop = WpfColor.FromRgb(0, 255, 179);
-            WpfColor fullBot = WpfColor.FromRgb(0, 118, 110);
-            WpfColor fullAcc = WpfColor.FromRgb(0, 240, 255);
-
-            if (level < 0.25)
+            if (level < 0.30)
             {
-                double t = level / 0.25;
-                crest = BlendColor(critCrest, midCrest, t * 0.25);
-                top = BlendColor(critTop, midTop, t * 0.25);
-                bottom = BlendColor(critBot, midBot, t * 0.25);
-                accent = critAcc;
+                double t = level / 0.30;
+                crest = BlendColor(cCrest, mCrest, t * 0.25);
+                frontTop = BlendColor(cTop, mTop, t * 0.20);
+                frontBot = BlendColor(cBot, mBot, t * 0.30);
+                midColor = BlendColor(cMid, mMid, t * 0.40);
+                backColor = BlendColor(cBack, mBack, t * 0.35);
             }
-            else if (level < 0.55)
+            else if (level < 0.60)
             {
-                double t = (level - 0.25) / 0.30;
-                crest = BlendColor(midCrest, hiCrest, t * 0.6);
-                top = BlendColor(midTop, hiTop, t * 0.6);
-                bottom = BlendColor(midBot, hiBot, t * 0.6);
-                accent = BlendColor(WpfColor.FromRgb(255, 42, 109), midAcc, 0.7);
-            }
-            else if (level < 0.85)
-            {
-                double t = (level - 0.55) / 0.30;
-                crest = BlendColor(hiCrest, fullCrest, t * 0.35);
-                top = BlendColor(hiTop, fullTop, t * 0.35);
-                bottom = BlendColor(hiBot, fullBot, t * 0.35);
-                accent = hiAcc;
+                double t = (level - 0.30) / 0.30;
+                // Keep vivid pure neon magenta through ~52%, then crisp transition toward acid lime above 52%
+                double mToH = t < 0.65 ? 0.0 : (t - 0.65) / 0.35;
+                crest = BlendColor(mCrest, hCrest, mToH);
+                frontTop = BlendColor(mTop, hTop, mToH);
+                frontBot = BlendColor(mBot, hBot, mToH);
+                midColor = BlendColor(mMid, hMid, mToH);
+                backColor = BlendColor(mBack, hBack, mToH);
             }
             else
             {
-                crest = fullCrest;
-                top = fullTop;
-                bottom = fullBot;
-                accent = fullAcc;
+                crest = hCrest;
+                frontTop = hTop;
+                frontBot = hBot;
+                midColor = hMid;
+                backColor = hBack;
             }
 
             if (_rechargeGlow > 0.01)
             {
-                crest = BlendColor(crest, WpfColor.FromRgb(230, 255, 250), _rechargeGlow * 0.45);
-                top = BlendColor(top, WpfColor.FromRgb(0, 255, 200), _rechargeGlow * 0.30);
+                crest = BlendColor(crest, WpfColor.FromRgb(255, 255, 240), _rechargeGlow * 0.55);
+                frontTop = BlendColor(frontTop, WpfColor.FromRgb(204, 255, 0), _rechargeGlow * 0.30);
             }
             if (_drainPulse > 0.01)
             {
-                accent = BlendColor(accent, WpfColor.FromRgb(255, 42, 109), _drainPulse * 0.65);
+                midColor = BlendColor(midColor, WpfColor.FromRgb(255, 23, 68), _drainPulse * 0.65);
             }
         }
 
-        private static StreamGeometry BuildChamferRect(double x, double y, double w, double h, double cTL, double cTR, double cBR, double cBL)
+        private static double WaveHeightAt(double nx, double baseY, double amp, double freq, double phase, double tilt, double halfSpan)
+        {
+            // Organic multi-harmonic silk wave (3 layered frequencies, non-repetitive living feel)
+            double w1 = Math.Sin(nx * Math.PI * freq + phase) * amp;
+            double w2 = Math.Sin(nx * Math.PI * (freq * 1.65) - phase * 0.78 + 1.1) * (amp * 0.38);
+            double w3 = Math.Cos(nx * Math.PI * (freq * 0.62) + phase * 1.32 - 0.6) * (amp * 0.28);
+            // Smooth tapering envelope so edges curve organically into open air instead of hard box sides
+            double edgeEnv = Math.Max(0.0, 1.0 - Math.Pow(Math.Abs(nx), 2.15));
+            return baseY + (w1 + w2 + w3) * (0.45 + 0.55 * edgeEnv) + nx * halfSpan * tilt * 0.45;
+        }
+
+        private static StreamGeometry BuildFloatingWaveBody(double x, double w, double baseBottomY, double baseY, double amp, double freq, double phase, double tilt, double bottomCurve)
         {
             StreamGeometry geo = new StreamGeometry();
             using (StreamGeometryContext ctx = geo.Open())
             {
-                ctx.BeginFigure(new WpfPoint(x + cTL, y), true, true);
-                ctx.LineTo(new WpfPoint(x + w - cTR, y), true, false);
-                ctx.LineTo(new WpfPoint(x + w, y + cTR), true, false);
-                ctx.LineTo(new WpfPoint(x + w, y + h - cBR), true, false);
-                ctx.LineTo(new WpfPoint(x + w - cBR, y + h), true, false);
-                ctx.LineTo(new WpfPoint(x + cBL, y + h), true, false);
-                ctx.LineTo(new WpfPoint(x, y + h - cBL), true, false);
-                ctx.LineTo(new WpfPoint(x, y + cTL), true, false);
+                int steps = 56;
+                double halfW = w * 0.5;
+                double midX = x + halfW;
+
+                // Top flowing multi-harmonic wave crest
+                for (int i = 0; i <= steps; i++)
+                {
+                    double t = (double)i / steps;
+                    double px = x + t * w;
+                    double nx = (px - midX) / halfW;
+                    double py = WaveHeightAt(nx, baseY, amp, freq, phase, tilt, halfW);
+                    if (i == 0)
+                        ctx.BeginFigure(new WpfPoint(px, py), true, true);
+                    else
+                        ctx.LineTo(new WpfPoint(px, py), true, false);
+                }
+
+                // Organic curved zero-gravity base (smooth billowing underside, no flat box bottom!)
+                for (int i = steps; i >= 0; i--)
+                {
+                    double t = (double)i / steps;
+                    double px = x + t * w;
+                    double nx = (px - midX) / halfW;
+                    double bow = Math.Cos(nx * Math.PI * 0.5) * bottomCurve;
+                    double py = baseBottomY - (bottomCurve * 0.62) + bow
+                                + Math.Sin(nx * Math.PI * 1.15 - phase * 0.5) * (amp * 0.22);
+                    ctx.LineTo(new WpfPoint(px, py), true, false);
+                }
+            }
+            geo.Freeze();
+            return geo;
+        }
+
+        private static StreamGeometry BuildFloatingCrestLine(double x, double w, double baseY, double amp, double freq, double phase, double tilt)
+        {
+            StreamGeometry geo = new StreamGeometry();
+            using (StreamGeometryContext ctx = geo.Open())
+            {
+                int steps = 56;
+                double halfW = w * 0.5;
+                double midX = x + halfW;
+
+                for (int i = 0; i <= steps; i++)
+                {
+                    double t = (double)i / steps;
+                    double px = x + t * w;
+                    double nx = (px - midX) / halfW;
+                    double py = WaveHeightAt(nx, baseY, amp, freq, phase, tilt, halfW);
+                    if (i == 0)
+                        ctx.BeginFigure(new WpfPoint(px, py), false, false);
+                    else
+                        ctx.LineTo(new WpfPoint(px, py), true, false);
+                }
             }
             geo.Freeze();
             return geo;
@@ -654,345 +712,280 @@ namespace GeminiLiquidWidget
             double h = ActualHeight;
             if (w <= 20 || h <= 20) return;
 
-            WpfColor crestColor, topColor, bottomColor, accentColor;
-            GetCyberPalette(_currentLevel, out crestColor, out topColor, out bottomColor, out accentColor);
+            WpfColor crestColor, frontTop, frontBot, midColor, backColor;
+            GetAuroraPalette(_currentLevel, out crestColor, out frontTop, out frontBot, out midColor, out backColor);
 
-            double pad = 12.0;
-            double cx = w * 0.5;
-            double bodyX = pad + 2;
-            double bodyY = pad + 4;
-            double bodyW = w - (pad + 2) * 2;
-            double bodyH = h - (pad + 4) * 2;
-            double ch = Math.Min(bodyW, bodyH) * 0.16;
-
-            // Asymmetric cyberpunk chamfered armor frame (iconic angled corner cuts)
-            StreamGeometry outerGeo = BuildChamferRect(bodyX, bodyY, bodyW, bodyH, ch * 1.05, ch * 0.52, ch * 1.05, ch * 0.52);
-
-            // 1. Subtle neon outer ambient glow
-            WpfPen glowPenWide = new WpfPen(new SolidColorBrush(WpfColor.FromArgb((byte)(_isHovered ? 56 : 32), topColor.R, topColor.G, topColor.B)), 9.0);
-            glowPenWide.Freeze();
-            dc.DrawGeometry(null, glowPenWide, outerGeo);
-
-            WpfPen glowPenMid = new WpfPen(new SolidColorBrush(WpfColor.FromArgb((byte)(_isHovered ? 110 : 68), topColor.R, topColor.G, topColor.B)), 3.5);
-            glowPenMid.Freeze();
-            dc.DrawGeometry(null, glowPenMid, outerGeo);
-
-            // 2. Dark obsidian metallic armor shell
-            WpfLinearGradientBrush chassisBrush = new WpfLinearGradientBrush(
-                WpfColor.FromArgb(245, 16, 20, 34),
-                WpfColor.FromArgb(250, 6, 8, 16),
-                new WpfPoint(0.0, 0.0),
-                new WpfPoint(1.0, 1.0));
-            chassisBrush.Freeze();
-            dc.DrawGeometry(chassisBrush, null, outerGeo);
-
-            // Crisp neon chassis border
-            WpfPen outerStroke = new WpfPen(new SolidColorBrush(WpfColor.FromArgb((byte)(_isHovered ? 250 : 210), topColor.R, topColor.G, topColor.B)), 1.5);
-            outerStroke.Freeze();
-            dc.DrawGeometry(null, outerStroke, outerGeo);
-
-            // 3. Top tactical header strip + status LED
             double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-            double hdrHeight = Math.Max(20.0, bodyH * 0.13);
-            double hdrSize = Math.Max(7.0, bodyW * 0.066);
-            string hdrText = "GEMINI // " + (_hasError ? "ERR" : _activeLabel);
-            FormattedText hdrFt = new FormattedText(
-                hdrText,
-                CultureInfo.InvariantCulture,
-                FlowDirection.LeftToRight,
-                _subTypeface,
-                hdrSize,
-                new SolidColorBrush(WpfColor.FromArgb(235, topColor.R, topColor.G, topColor.B)),
-                dpi);
-            dc.DrawText(hdrFt, new WpfPoint(bodyX + ch * 0.95 + 2.0, bodyY + (hdrHeight - hdrFt.Height) * 0.52));
+            double padX = Math.Max(14.0, w * 0.08);
+            double waveX = padX;
+            double waveW = w - padX * 2.0;
+            double midX = w * 0.5;
 
-            // Glowing status LED top-right
-            double ledX = bodyX + bodyW - 14.0;
-            double ledY = bodyY + hdrHeight * 0.5;
-            WpfColor ledColor = _hasError
-                ? WpfColor.FromRgb(255, 42, 109)
-                : (_isLoading ? WpfColor.FromRgb(252, 238, 10) : WpfColor.FromRgb(0, 255, 179));
-            double pulse = _isLoading ? (0.45 + 0.55 * Math.Abs(Math.Sin(_spinPhase * 2.0))) : 1.0;
-            WpfBrush ledHalo = new SolidColorBrush(WpfColor.FromArgb((byte)(90 * pulse), ledColor.R, ledColor.G, ledColor.B));
-            ledHalo.Freeze();
-            dc.DrawEllipse(ledHalo, null, new WpfPoint(ledX, ledY), 4.8, 4.8);
-            WpfBrush ledCore = new SolidColorBrush(WpfColor.FromArgb((byte)(255 * pulse), ledColor.R, ledColor.G, ledColor.B));
-            ledCore.Freeze();
-            dc.DrawEllipse(ledCore, null, new WpfPoint(ledX, ledY), 2.3, 2.3);
+            // Vertical fluid travel range (no visible box — pure invisible vertical scale!)
+            double fullTopY = h * 0.16;
+            double baseBottomY = h * 0.80;
+            double fluidSpan = baseBottomY - fullTopY;
 
-            // Top metallic vent / emitter cap above body
-            StreamGeometry topCap = BuildChamferRect(cx - bodyW * 0.26, bodyY - 5.5, bodyW * 0.52, 6, 3, 3, 0, 0);
-            WpfBrush capBrush = new SolidColorBrush(WpfColor.FromArgb(245, 24, 32, 50));
-            capBrush.Freeze();
-            WpfPen capPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(220, accentColor.R, accentColor.G, accentColor.B)), 1.2);
-            capPen.Freeze();
-            dc.DrawGeometry(capBrush, capPen, topCap);
+            // Keep a minimum living plasma pool even at 0–5% so the wave never vanishes completely
+            double visualLevel = 0.13 + _currentLevel * 0.87;
+            double crestBaseY = baseBottomY - visualLevel * fluidSpan;
+            double bottomCurve = Math.Max(12.0, h * 0.095);
 
-            // 4. Inner liquid containment chamber
-            double chamberX = bodyX + 9.0;
-            double chamberY = bodyY + hdrHeight;
-            double chamberW = bodyW - 18.0;
-            double chamberH = bodyH - hdrHeight - 23.0;
-            double ich = Math.Min(chamberW, chamberH) * 0.13;
-            StreamGeometry chamberGeo = BuildChamferRect(chamberX, chamberY, chamberW, chamberH, ich, ich * 0.45, ich, ich * 0.45);
+            // Subtle invisible hit target inside the center so dragging/clicking is effortless with zero visible box
+            WpfBrush hitBrush = new SolidColorBrush(WpfColor.FromArgb(2, 0, 0, 0));
+            hitBrush.Freeze();
+            dc.DrawEllipse(hitBrush, null, new WpfPoint(midX, h * 0.50), waveW * 0.46, h * 0.42);
 
-            // Dark chamber glass interior
-            WpfLinearGradientBrush cavBrush = new WpfLinearGradientBrush(
-                WpfColor.FromArgb(248, 8, 13, 28),
-                WpfColor.FromArgb(252, 3, 5, 12),
-                new WpfPoint(0.5, 0.0),
-                new WpfPoint(0.5, 1.0));
-            cavBrush.Freeze();
-            dc.DrawGeometry(cavBrush, null, chamberGeo);
+            // 1. Soft colored aura strictly hugging the live wave height (zero muddy gray fog!)
+            RadialGradientBrush ambientGlow = new RadialGradientBrush();
+            ambientGlow.GradientOrigin = new WpfPoint(0.5, 0.5);
+            ambientGlow.Center = new WpfPoint(0.5, 0.5);
+            ambientGlow.RadiusX = 0.5;
+            ambientGlow.RadiusY = 0.5;
+            double glowPulse = 0.88 + 0.12 * Math.Sin(_pulsePhase);
+            ambientGlow.GradientStops.Add(new GradientStop(WpfColor.FromArgb((byte)((_isHovered ? 64 : 42) * glowPulse), frontTop.R, frontTop.G, frontTop.B), 0.0));
+            ambientGlow.GradientStops.Add(new GradientStop(WpfColor.FromArgb((byte)((_isHovered ? 24 : 12) * glowPulse), midColor.R, midColor.G, midColor.B), 0.52));
+            ambientGlow.GradientStops.Add(new GradientStop(WpfColor.FromArgb(0, backColor.R, backColor.G, backColor.B), 1.0));
+            ambientGlow.Freeze();
+            dc.DrawEllipse(ambientGlow, null, new WpfPoint(midX, crestBaseY + (baseBottomY - crestBaseY) * 0.50), waveW * 0.50, Math.Max(30.0, (baseBottomY - crestBaseY) * 0.62 + 16.0));
 
-            // Faint tactical background grid inside chamber
-            dc.PushClip(chamberGeo);
+            // 2. Silky wide horizontal feather mask so left & right dissolve completely into open air (ZERO box/edge!)
+            WpfLinearGradientBrush featherMask = new WpfLinearGradientBrush();
+            featherMask.StartPoint = new WpfPoint(0.0, 0.5);
+            featherMask.EndPoint = new WpfPoint(1.0, 0.5);
+            featherMask.GradientStops.Add(new GradientStop(WpfColor.FromArgb(0, 255, 255, 255), 0.0));
+            featherMask.GradientStops.Add(new GradientStop(WpfColor.FromArgb(40, 255, 255, 255), 0.09));
+            featherMask.GradientStops.Add(new GradientStop(WpfColor.FromArgb(185, 255, 255, 255), 0.21));
+            featherMask.GradientStops.Add(new GradientStop(WpfColor.FromArgb(255, 255, 255, 255), 0.34));
+            featherMask.GradientStops.Add(new GradientStop(WpfColor.FromArgb(255, 255, 255, 255), 0.66));
+            featherMask.GradientStops.Add(new GradientStop(WpfColor.FromArgb(185, 255, 255, 255), 0.79));
+            featherMask.GradientStops.Add(new GradientStop(WpfColor.FromArgb(40, 255, 255, 255), 0.91));
+            featherMask.GradientStops.Add(new GradientStop(WpfColor.FromArgb(0, 255, 255, 255), 1.0));
+            featherMask.Freeze();
 
-            WpfPen gridPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(28, topColor.R, topColor.G, topColor.B)), 0.7);
-            gridPen.Freeze();
-            double gridStep = Math.Max(10, chamberW * 0.14);
-            for (double gx = chamberX + gridStep; gx < chamberX + chamberW; gx += gridStep)
-                dc.DrawLine(gridPen, new WpfPoint(gx, chamberY), new WpfPoint(gx, chamberY + chamberH));
-            for (double gy = chamberY + gridStep; gy < chamberY + chamberH; gy += gridStep)
-                dc.DrawLine(gridPen, new WpfPoint(chamberX, gy), new WpfPoint(chamberX + chamberW, gy));
+            dc.PushOpacityMask(featherMask);
 
-            // 5. Dual-layer neon plasma waves
-            double liquidTopY = (chamberY + chamberH) - (_currentLevel * chamberH);
-            double halfW = chamberW * 0.5;
-            double chamberCx = chamberX + halfW;
-            double baseAmp = Math.Max(3.2, chamberH * (0.032 + _energy * 0.042));
-            double backAmp = Math.Max(2.6, chamberH * (0.024 + _energy * 0.032));
+            // Wave amplitudes dynamically boost during dragging / recharge / drain
+            double amp1 = Math.Max(6.5, h * (0.044 + _energy * 0.036));
+            double amp2 = Math.Max(5.5, h * (0.036 + _energy * 0.028));
+            double amp3 = Math.Max(5.0, h * (0.032 + _energy * 0.024));
 
-            // Back wave (deeper electric glow)
-            WpfLinearGradientBrush backWaveBrush = new WpfLinearGradientBrush(
-                WpfColor.FromArgb(145, accentColor.R, accentColor.G, accentColor.B),
-                WpfColor.FromArgb(175, bottomColor.R, bottomColor.G, bottomColor.B),
-                new WpfPoint(0.5, 0.0),
-                new WpfPoint(0.5, 1.0));
-            backWaveBrush.Freeze();
-            StreamGeometry backGeo = BuildChamberWave(chamberX, chamberW, chamberY + chamberH, liquidTopY - 3.5, backAmp, 1.5, -_wavePhase * 0.88 + 1.4, _sloshTilt * 0.72);
-            dc.DrawGeometry(backWaveBrush, null, backGeo);
+            // Layer A — Back vivid electric violet/fuchsia wave
+            WpfLinearGradientBrush backBrush = new WpfLinearGradientBrush();
+            backBrush.StartPoint = new WpfPoint(0.0, 0.0);
+            backBrush.EndPoint = new WpfPoint(1.0, 1.0);
+            backBrush.GradientStops.Add(new GradientStop(WpfColor.FromArgb(190, backColor.R, backColor.G, backColor.B), 0.0));
+            backBrush.GradientStops.Add(new GradientStop(WpfColor.FromArgb(165, midColor.R, midColor.G, midColor.B), 0.58));
+            backBrush.GradientStops.Add(new GradientStop(WpfColor.FromArgb(40, frontBot.R, frontBot.G, frontBot.B), 1.0));
+            backBrush.Freeze();
+            StreamGeometry backGeo = BuildFloatingWaveBody(waveX, waveW, baseBottomY + 2, crestBaseY - 6, amp3, 1.15, -_wavePhase * 0.72 + 1.8, _sloshTilt * 0.65, bottomCurve);
+            dc.DrawGeometry(backBrush, null, backGeo);
 
-            // Front main plasma fluid
-            WpfLinearGradientBrush frontWaveBrush = new WpfLinearGradientBrush();
-            frontWaveBrush.StartPoint = new WpfPoint(0.5, 0.0);
-            frontWaveBrush.EndPoint = new WpfPoint(0.5, 1.0);
-            frontWaveBrush.GradientStops.Add(new GradientStop(WpfColor.FromArgb(240, topColor.R, topColor.G, topColor.B), 0.0));
-            frontWaveBrush.GradientStops.Add(new GradientStop(WpfColor.FromArgb(238, bottomColor.R, bottomColor.G, bottomColor.B), 0.72));
-            frontWaveBrush.GradientStops.Add(new GradientStop(WpfColor.FromArgb(250, (byte)(bottomColor.R * 0.45), (byte)(bottomColor.G * 0.45), (byte)(bottomColor.B * 0.65)), 1.0));
-            frontWaveBrush.Freeze();
-            StreamGeometry frontGeo = BuildChamberWave(chamberX, chamberW, chamberY + chamberH, liquidTopY, baseAmp, 1.85, _wavePhase, _sloshTilt);
-            dc.DrawGeometry(frontWaveBrush, null, frontGeo);
+            // Layer B — Mid vibrant magenta/aqua iridescent wave
+            WpfLinearGradientBrush midBrush = new WpfLinearGradientBrush();
+            midBrush.StartPoint = new WpfPoint(0.0, 0.0);
+            midBrush.EndPoint = new WpfPoint(1.0, 1.0);
+            midBrush.GradientStops.Add(new GradientStop(WpfColor.FromArgb(205, midColor.R, midColor.G, midColor.B), 0.0));
+            midBrush.GradientStops.Add(new GradientStop(WpfColor.FromArgb(198, frontTop.R, frontTop.G, frontTop.B), 0.52));
+            midBrush.GradientStops.Add(new GradientStop(WpfColor.FromArgb(95, backColor.R, backColor.G, backColor.B), 1.0));
+            midBrush.Freeze();
+            StreamGeometry midGeo = BuildFloatingWaveBody(waveX, waveW, baseBottomY + 3, crestBaseY - 3, amp2, 1.42, -_wavePhase * 0.94 + 0.7, _sloshTilt * 0.85, bottomCurve * 0.96);
+            dc.DrawGeometry(midBrush, null, midGeo);
 
-            // Glowing electric meniscus crest
-            if (_currentLevel > 0.02 && _currentLevel < 0.99)
+            // Layer C — Front saturated liquid neon silk body (diagonal luminous gradient)
+            WpfLinearGradientBrush frontBrush = new WpfLinearGradientBrush();
+            frontBrush.StartPoint = new WpfPoint(0.0, 0.0);
+            frontBrush.EndPoint = new WpfPoint(1.0, 1.0);
+            frontBrush.GradientStops.Add(new GradientStop(WpfColor.FromArgb(245, frontTop.R, frontTop.G, frontTop.B), 0.0));
+            frontBrush.GradientStops.Add(new GradientStop(WpfColor.FromArgb(236, frontBot.R, frontBot.G, frontBot.B), 0.62));
+            frontBrush.GradientStops.Add(new GradientStop(WpfColor.FromArgb(185, backColor.R, backColor.G, backColor.B), 1.0));
+            frontBrush.Freeze();
+            StreamGeometry frontGeo = BuildFloatingWaveBody(waveX, waveW, baseBottomY + 4, crestBaseY, amp1, 1.62, _wavePhase, _sloshTilt, bottomCurve * 0.92);
+            dc.DrawGeometry(frontBrush, null, frontGeo);
+
+            // Glowing crisp neon crest ribbons riding top waves
+            StreamGeometry midCrestGeo = BuildFloatingCrestLine(waveX, waveW, crestBaseY - 3, amp2, 1.42, -_wavePhase * 0.94 + 0.7, _sloshTilt * 0.85);
+            WpfPen midCrestGlow = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(135, midColor.R, midColor.G, midColor.B)), 3.6);
+            midCrestGlow.Freeze();
+            dc.DrawGeometry(null, midCrestGlow, midCrestGeo);
+
+            StreamGeometry frontCrestGeo = BuildFloatingCrestLine(waveX, waveW, crestBaseY, amp1, 1.62, _wavePhase, _sloshTilt);
+            WpfPen frontCrestHalo = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(150, frontTop.R, frontTop.G, frontTop.B)), 4.8);
+            frontCrestHalo.Freeze();
+            dc.DrawGeometry(null, frontCrestHalo, frontCrestGeo);
+
+            WpfPen frontCrestCore = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(255, crestColor.R, crestColor.G, crestColor.B)), 1.8);
+            frontCrestCore.Freeze();
+            dc.DrawGeometry(null, frontCrestCore, frontCrestGeo);
+
+            dc.Pop(); // end featherMask
+
+            // 3. Rising luminous micro-bubbles inside the wave AND floating plasma droplets escaping above the crest
+            for (int i = 0; i < _bubbles.Count; i++)
             {
-                StreamGeometry crestGeo = BuildChamberCrest(chamberX, chamberW, liquidTopY, baseAmp, 1.85, _wavePhase, _sloshTilt);
-                WpfPen crestGlow = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(120, topColor.R, topColor.G, topColor.B)), 5.0);
-                crestGlow.Freeze();
-                dc.DrawGeometry(null, crestGlow, crestGeo);
-                WpfPen crestCore = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(250, crestColor.R, crestColor.G, crestColor.B)), 1.8);
-                crestCore.Freeze();
-                dc.DrawGeometry(null, crestCore, crestGeo);
+                LiquidBubble b = _bubbles[i];
+                double bx = waveX + (b.X + Math.Sin(b.Phase) * b.WobbleAmp) * waveW;
+                double by = baseBottomY - b.Y * fluidSpan;
+                double br = b.Radius * Math.Min(waveW, h) * 0.85;
+                if (by < fullTopY - 8 || by > baseBottomY + 2) continue;
+
+                // Softly fade mist droplets out as they drift above the crest
+                double alphaMul = 1.0;
+                if (b.IsMist)
+                {
+                    double distAbove = (crestBaseY - by) / (h * 0.30);
+                    if (distAbove > 0) alphaMul = Math.Max(0.0, 1.0 - distAbove);
+                }
+                byte a = (byte)Math.Min(235, b.Alpha * alphaMul * (0.8 + _rechargeGlow * 0.5) * 255);
+                if (a < 8) continue;
+
+                WpfColor dotCol = b.IsMist ? crestColor : WpfColor.FromRgb(255, 255, 255);
+                WpfBrush dGlow = new SolidColorBrush(WpfColor.FromArgb((byte)(a * 0.38), frontTop.R, frontTop.G, frontTop.B));
+                dGlow.Freeze();
+                dc.DrawEllipse(dGlow, null, new WpfPoint(bx, by), br * 2.1, br * 2.1);
+
+                WpfBrush dCore = new SolidColorBrush(WpfColor.FromArgb(a, dotCol.R, dotCol.G, dotCol.B));
+                dCore.Freeze();
+                dc.DrawEllipse(dCore, null, new WpfPoint(bx, by), br, br);
             }
 
-            // Rising plasma micro-bubbles & sparks
-            if (_currentLevel > 0.04)
+            // 4. Subtle hover-only calibration guide dots (25 / 50 / 75 / 100%) — completely invisible when idle!
+            if (_isHovered)
             {
-                for (int i = 0; i < _bubbles.Count; i++)
+                double[] marks = new double[] { 0.25, 0.50, 0.75, 1.0 };
+                WpfBrush mkBrush = new SolidColorBrush(WpfColor.FromArgb(165, 255, 255, 255));
+                mkBrush.Freeze();
+                WpfBrush mkBg = new SolidColorBrush(WpfColor.FromArgb(120, 8, 12, 24));
+                mkBg.Freeze();
+                for (int i = 0; i < marks.Length; i++)
                 {
-                    LiquidBubble b = _bubbles[i];
-                    if (b.Y > _currentLevel - 0.015) continue;
-                    double bx = chamberCx + (b.X + Math.Sin(b.Phase) * b.WobbleAmp) * halfW;
-                    double by = (chamberY + chamberH) - b.Y * chamberH;
-                    double br = b.Radius * chamberW * 0.55;
-                    byte alpha = (byte)Math.Min(235, (b.Alpha * (0.75 + _rechargeGlow * 0.6)) * 255);
-                    WpfBrush bubBrush = new SolidColorBrush(WpfColor.FromArgb(alpha, crestColor.R, crestColor.G, crestColor.B));
-                    bubBrush.Freeze();
-                    dc.DrawRectangle(bubBrush, null, new WpfRect(bx - br, by - br, br * 2, br * 2));
+                    double my = baseBottomY - (0.13 + marks[i] * 0.87) * fluidSpan;
+                    double mx = w - padX * 0.75;
+                    dc.DrawEllipse(mkBg, null, new WpfPoint(mx, my), 2.8, 2.8);
+                    dc.DrawEllipse(mkBrush, null, new WpfPoint(mx, my), 1.6, 1.6);
                 }
             }
 
-            // Animated horizontal holo scanline sweeping down chamber
-            double scanY = chamberY + _scanPhase * chamberH;
-            WpfLinearGradientBrush scanBrush = new WpfLinearGradientBrush(
-                WpfColor.FromArgb(0, 255, 255, 255),
-                WpfColor.FromArgb(46, crestColor.R, crestColor.G, crestColor.B),
-                new WpfPoint(0.5, 0.0),
-                new WpfPoint(0.5, 1.0));
-            scanBrush.Freeze();
-            dc.DrawRectangle(scanBrush, null, new WpfRect(chamberX, scanY - 12, chamberW, 12));
-
-            // Calibration tick marks on left & right walls of chamber
-            WpfPen tickPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(145, 226, 232, 240)), 1.1);
-            tickPen.Freeze();
-            for (int t = 1; t <= 9; t++)
-            {
-                double ty = chamberY + chamberH * (t / 10.0);
-                double len = (t == 5) ? 9.5 : ((t % 2 == 0) ? 6.0 : 3.5);
-                dc.DrawLine(tickPen, new WpfPoint(chamberX, ty), new WpfPoint(chamberX + len, ty));
-                dc.DrawLine(tickPen, new WpfPoint(chamberX + chamberW - len, ty), new WpfPoint(chamberX + chamberW, ty));
-            }
-
-            // Center diagonal glass reflection sheen
-            WpfLinearGradientBrush sheenBrush = new WpfLinearGradientBrush(
-                WpfColor.FromArgb(48, 255, 255, 255),
-                WpfColor.FromArgb(0, 255, 255, 255),
-                new WpfPoint(0.0, 0.0),
-                new WpfPoint(0.6, 0.65));
-            sheenBrush.Freeze();
-            dc.DrawRectangle(sheenBrush, null, new WpfRect(chamberX, chamberY, chamberW * 0.42, chamberH));
-
-            // Subtle chromatic CRT horizontal micro-scanlines
-            WpfPen crtPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(18, 0, 0, 0)), 1.0);
-            crtPen.Freeze();
-            for (double sy = chamberY + 3; sy < chamberY + chamberH; sy += 4.0)
-                dc.DrawLine(crtPen, new WpfPoint(chamberX, sy), new WpfPoint(chamberX + chamberW, sy));
-
-            dc.Pop(); // end chamber clip
-
-            // Crisp chamber inner frame
-            WpfPen chamberPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(160, 226, 232, 240)), 1.0);
-            chamberPen.Freeze();
-            dc.DrawGeometry(null, chamberPen, chamberGeo);
-
-            // 6. Center percentage readout with cyberpunk RGB chromatic split
+            // 5. Floating borderless typography — compact crisp jewel-like readability
             string pctText = _hasInitialData
                 ? (Math.Round(_targetLevel * 100.0).ToString("0", CultureInfo.InvariantCulture) + "%")
                 : "--";
-            double mainFontSize = Math.Max(22, chamberW * 0.36);
+            double mainFontSize = Math.Max(26.0, Math.Min(w, h) * 0.255);
 
-            FormattedText pctCyan = new FormattedText(
-                pctText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _mainTypeface, mainFontSize,
-                new SolidColorBrush(WpfColor.FromArgb(165, 0, 240, 255)), dpi);
-            FormattedText pctMag = new FormattedText(
-                pctText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _mainTypeface, mainFontSize,
-                new SolidColorBrush(WpfColor.FromArgb(165, 255, 42, 109)), dpi);
-            FormattedText pctDark = new FormattedText(
-                pctText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _mainTypeface, mainFontSize,
-                new SolidColorBrush(WpfColor.FromArgb(195, 0, 0, 0)), dpi);
-            FormattedText pctMain = new FormattedText(
-                pctText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _mainTypeface, mainFontSize,
-                WpfBrushes.White, dpi);
+            FormattedText pctFt = new FormattedText(
+                pctText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _mainTypeface, mainFontSize, WpfBrushes.White, dpi);
 
-            double pctX = chamberCx - pctMain.Width * 0.5;
-            double pctY = chamberY + chamberH * 0.5 - pctMain.Height * 0.52;
-            dc.DrawText(pctDark, new WpfPoint(pctX, pctY + 2.0));
-            dc.DrawText(pctCyan, new WpfPoint(pctX - 1.4, pctY));
-            dc.DrawText(pctMag, new WpfPoint(pctX + 1.4, pctY));
-            dc.DrawText(pctMain, new WpfPoint(pctX, pctY));
+            // Place the big % slightly riding on/above the live crest, clamped smoothly inside the widget
+            double targetTextY = crestBaseY - pctFt.Height * 0.56;
+            double pctY = Math.Max(fullTopY - 6.0, Math.Min(baseBottomY - pctFt.Height - 16.0, targetTextY));
+            double pctX = midX - pctFt.Width * 0.5;
 
-            // 7. Bottom segmented LED bar for SECONDARY bucket (always visible!)
+            // Crisp neon chromatic split (lime/magenta — zero blue!)
+            FormattedText pctLeft = new FormattedText(pctText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _mainTypeface, mainFontSize,
+                new SolidColorBrush(WpfColor.FromArgb(205, 57, 255, 20)), dpi);
+            FormattedText pctRight = new FormattedText(pctText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _mainTypeface, mainFontSize,
+                new SolidColorBrush(WpfColor.FromArgb(205, 255, 0, 128)), dpi);
+            FormattedText pctShadow = new FormattedText(pctText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _mainTypeface, mainFontSize,
+                new SolidColorBrush(WpfColor.FromArgb(170, 12, 6, 20)), dpi);
+
+            dc.DrawText(pctShadow, new WpfPoint(pctX, pctY + 2.4));
+            dc.DrawText(pctShadow, new WpfPoint(pctX - 1.0, pctY + 1.0));
+            dc.DrawText(pctShadow, new WpfPoint(pctX + 1.0, pctY + 1.0));
+            dc.DrawText(pctLeft, new WpfPoint(pctX - 1.7, pctY - 0.3));
+            dc.DrawText(pctRight, new WpfPoint(pctX + 1.7, pctY + 0.3));
+            dc.DrawText(pctFt, new WpfPoint(pctX, pctY));
+
+            // 6. High-contrast compact readout right beneath the wave (100% crisp on both white & dark screens!)
             string secLabel = _activeLabel == "WK" ? "5H" : "WK";
-            double barY = chamberY + chamberH + 7.5;
-            double barH = 6.5;
-            FormattedText secFt = new FormattedText(
-                secLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _subTypeface,
-                Math.Max(7.0, bodyW * 0.066),
-                new SolidColorBrush(WpfColor.FromArgb(215, 203, 213, 225)), dpi);
-            dc.DrawText(secFt, new WpfPoint(chamberX, barY - 1.5));
+            string secPct = _hasInitialData
+                ? (Math.Round(_secondaryTarget * 100.0).ToString("0", CultureInfo.InvariantCulture) + "%")
+                : "--";
+            string actPart = _hasError ? "ERR" : _activeLabel;
+            string secPart = secLabel + " " + secPct;
+            double subSize = Math.Max(9.0, w * 0.056);
 
-            double segStartX = chamberX + secFt.Width + 6.0;
-            double segTotalW = (chamberX + chamberW) - segStartX;
-            int segCount = 10;
-            double segGap = 2.0;
-            double segW = (segTotalW - segGap * (segCount - 1)) / segCount;
-            double litCount = _secondaryCurrent * segCount;
+            Typeface uiBold = new Typeface(new WpfFontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+            WpfColor activeTextCol = _hasError
+                ? WpfColor.FromRgb(255, 65, 108)
+                : (_currentLevel >= 0.60 ? WpfColor.FromRgb(125, 255, 92) : WpfColor.FromRgb(255, 118, 248)); // neon lime or hot neon pink!
 
-            WpfColor secC, secT, secB, secA;
-            GetCyberPalette(_secondaryCurrent, out secC, out secT, out secB, out secA);
-            WpfBrush offBrush = new SolidColorBrush(WpfColor.FromArgb(55, 148, 163, 184));
-            offBrush.Freeze();
-            WpfBrush onBrush = new SolidColorBrush(WpfColor.FromArgb(240, secT.R, secT.G, secT.B));
-            onBrush.Freeze();
+            FormattedText actFt = new FormattedText(actPart, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, uiBold, subSize,
+                new SolidColorBrush(activeTextCol), dpi);
+            FormattedText sepFt = new FormattedText("·", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, uiBold, subSize,
+                new SolidColorBrush(WpfColor.FromArgb(200, 148, 163, 184)), dpi);
+            FormattedText secFt = new FormattedText(secPart, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, uiBold, subSize,
+                new SolidColorBrush(WpfColor.FromRgb(248, 250, 252)), dpi);
 
-            for (int s = 0; s < segCount; s++)
-            {
-                double sx = segStartX + s * (segW + segGap);
-                WpfBrush b = (s < litCount - 0.15) ? onBrush : offBrush;
-                dc.DrawRectangle(b, null, new WpfRect(sx, barY, segW, barH));
-            }
+            double ledSpace = 10.0;
+            double sepGap = 5.0;
+            double contentW = ledSpace + actFt.Width + sepGap + sepFt.Width + sepGap + secFt.Width;
+            double pillPadX = 9.0;
+            double pillH = Math.Max(16.0, actFt.Height + 3.0);
+            double pillW = contentW + pillPadX * 2.0;
+            double pillX = midX - pillW * 0.5;
+            double pillY = baseBottomY + 2.0;
 
-            // 8. Corner neon tactical brackets (cyberpunk reticle framing, cleanly inside window bounds)
-            WpfPen brkPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(235, accentColor.R, accentColor.G, accentColor.B)), 1.8);
-            brkPen.Freeze();
-            double bLen = 10.0;
-            // Top-right corner bracket
-            dc.DrawLine(brkPen, new WpfPoint(bodyX + bodyW + 4.0, bodyY - 4.0), new WpfPoint(bodyX + bodyW - bLen, bodyY - 4.0));
-            dc.DrawLine(brkPen, new WpfPoint(bodyX + bodyW + 4.0, bodyY - 4.0), new WpfPoint(bodyX + bodyW + 4.0, bodyY + bLen));
-            // Bottom-left corner bracket
-            dc.DrawLine(brkPen, new WpfPoint(bodyX - 4.0, bodyY + bodyH + 4.0), new WpfPoint(bodyX + bLen, bodyY + bodyH + 4.0));
-            dc.DrawLine(brkPen, new WpfPoint(bodyX - 4.0, bodyY + bodyH + 4.0), new WpfPoint(bodyX - 4.0, bodyY + bodyH - bLen));
+            // Sleek ultra-subtle dark translucent micro-pill (zero border, razor-sharp contrast at small sizes)
+            WpfBrush pillBg = new SolidColorBrush(WpfColor.FromArgb(228, 10, 14, 26));
+            pillBg.Freeze();
+            dc.DrawRoundedRectangle(pillBg, null, new WpfRect(pillX, pillY, pillW, pillH), pillH * 0.5, pillH * 0.5);
 
-            // 9. Lock indicator badge if click-through enabled
+            // Live pulsing beacon dot inside pill
+            WpfColor ledColor = _hasError
+                ? WpfColor.FromRgb(255, 23, 68)
+                : (_isLoading ? WpfColor.FromRgb(204, 255, 0) : WpfColor.FromRgb(57, 255, 20));
+            double ledPulse = _isLoading ? (0.45 + 0.55 * Math.Abs(Math.Sin(_spinPhase * 2.0))) : 1.0;
+            WpfBrush lCore = new SolidColorBrush(WpfColor.FromArgb((byte)(255 * ledPulse), ledColor.R, ledColor.G, ledColor.B));
+            lCore.Freeze();
+            double tx = pillX + pillPadX;
+            double ty = pillY + (pillH - actFt.Height) * 0.5 - 0.3;
+            dc.DrawEllipse(lCore, null, new WpfPoint(tx + 2.5, pillY + pillH * 0.5), 2.5, 2.5);
+
+            tx += ledSpace;
+            dc.DrawText(actFt, new WpfPoint(tx, ty));
+            tx += actFt.Width + sepGap;
+            dc.DrawText(sepFt, new WpfPoint(tx, ty));
+            tx += sepFt.Width + sepGap;
+            dc.DrawText(secFt, new WpfPoint(tx, ty));
+
+            // Feather-thin floating energy bar right under the micro-pill (instant 0–100% horizontal fill cue)
+            double lineW = Math.Max(68.0, pillW * 0.92);
+            double lineX = midX - lineW * 0.5;
+            double lineY = pillY + pillH + 5.0;
+
+            WpfPen trackPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(115, 15, 23, 42)), 2.6);
+            trackPen.StartLineCap = PenLineCap.Round;
+            trackPen.EndLineCap = PenLineCap.Round;
+            trackPen.Freeze();
+            dc.DrawLine(trackPen, new WpfPoint(lineX, lineY), new WpfPoint(lineX + lineW, lineY));
+
+            double fillW = Math.Max(2.0, lineW * _currentLevel);
+            WpfLinearGradientBrush lineBrush = new WpfLinearGradientBrush(
+                WpfColor.FromArgb(255, midColor.R, midColor.G, midColor.B),
+                WpfColor.FromArgb(255, frontTop.R, frontTop.G, frontTop.B),
+                new WpfPoint(0.0, 0.5),
+                new WpfPoint(1.0, 0.5));
+            lineBrush.Freeze();
+
+            WpfPen fillGlow = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(90, frontTop.R, frontTop.G, frontTop.B)), 5.0);
+            fillGlow.StartLineCap = PenLineCap.Round;
+            fillGlow.EndLineCap = PenLineCap.Round;
+            fillGlow.Freeze();
+            dc.DrawLine(fillGlow, new WpfPoint(lineX, lineY), new WpfPoint(lineX + fillW, lineY));
+
+            WpfPen fillCore = new WpfPen(lineBrush, 2.4);
+            fillCore.StartLineCap = PenLineCap.Round;
+            fillCore.EndLineCap = PenLineCap.Round;
+            fillCore.Freeze();
+            dc.DrawLine(fillCore, new WpfPoint(lineX, lineY), new WpfPoint(lineX + fillW, lineY));
+
+            // Subtle amber dot at end of line if click-through locked
             if (_isLocked)
             {
-                WpfBrush lockBrush = new SolidColorBrush(WpfColor.FromRgb(252, 238, 10));
-                lockBrush.Freeze();
-                dc.DrawRectangle(lockBrush, null, new WpfRect(cx - 12, bodyY + bodyH + 1.5, 24, 3));
+                WpfBrush lkBrush = new SolidColorBrush(WpfColor.FromRgb(252, 238, 10));
+                lkBrush.Freeze();
+                dc.DrawEllipse(lkBrush, null, new WpfPoint(lineX + lineW + 6.5, lineY), 2.3, 2.3);
             }
-        }
-
-        private StreamGeometry BuildChamberWave(double x, double w, double bottomY, double baseY, double amp, double freq, double phase, double tilt)
-        {
-            StreamGeometry geo = new StreamGeometry();
-            using (StreamGeometryContext ctx = geo.Open())
-            {
-                int steps = 32;
-                double leftX = x - 2;
-                double rightX = x + w + 2;
-                double span = rightX - leftX;
-                double halfW = w * 0.5;
-                double midX = x + halfW;
-
-                for (int i = 0; i <= steps; i++)
-                {
-                    double t = (double)i / steps;
-                    double px = leftX + t * span;
-                    double nx = (px - midX) / halfW;
-                    double py = baseY + Math.Sin(nx * Math.PI * freq + phase) * amp
-                                + Math.Cos(nx * Math.PI * 0.9 - phase * 0.7) * (amp * 0.28)
-                                + nx * halfW * tilt;
-                    if (i == 0)
-                        ctx.BeginFigure(new WpfPoint(px, py), true, true);
-                    else
-                        ctx.LineTo(new WpfPoint(px, py), true, false);
-                }
-                ctx.LineTo(new WpfPoint(rightX, bottomY + 4), true, false);
-                ctx.LineTo(new WpfPoint(leftX, bottomY + 4), true, false);
-            }
-            geo.Freeze();
-            return geo;
-        }
-
-        private StreamGeometry BuildChamberCrest(double x, double w, double baseY, double amp, double freq, double phase, double tilt)
-        {
-            StreamGeometry geo = new StreamGeometry();
-            using (StreamGeometryContext ctx = geo.Open())
-            {
-                int steps = 32;
-                double leftX = x - 2;
-                double rightX = x + w + 2;
-                double span = rightX - leftX;
-                double halfW = w * 0.5;
-                double midX = x + halfW;
-
-                for (int i = 0; i <= steps; i++)
-                {
-                    double t = (double)i / steps;
-                    double px = leftX + t * span;
-                    double nx = (px - midX) / halfW;
-                    double py = baseY + Math.Sin(nx * Math.PI * freq + phase) * amp
-                                + Math.Cos(nx * Math.PI * 0.9 - phase * 0.7) * (amp * 0.28)
-                                + nx * halfW * tilt;
-                    if (i == 0)
-                        ctx.BeginFigure(new WpfPoint(px, py), false, false);
-                    else
-                        ctx.LineTo(new WpfPoint(px, py), true, false);
-                }
-            }
-            geo.Freeze();
-            return geo;
         }
     }
 
@@ -1023,39 +1016,49 @@ namespace GeminiLiquidWidget
             ResizeMode = ResizeMode.NoResize;
             SizeToContent = SizeToContent.WidthAndHeight;
 
-            Border card = new Border();
-            card.Width = 252;
-            card.CornerRadius = new CornerRadius(2, 10, 2, 10);
-            card.Padding = new Thickness(14, 12, 14, 11);
-            card.Background = new SolidColorBrush(WpfColor.FromArgb(242, 8, 12, 24));
-            card.BorderBrush = new SolidColorBrush(WpfColor.FromArgb(205, 0, 240, 255));
-            card.BorderThickness = new Thickness(1.2);
+            // Use a separate sibling shadow layer so the card itself is 100% opaque crisp glass (zero bleed-through!)
+            Grid outer = new Grid();
+            outer.Margin = new Thickness(12);
+
+            Border shadowPlate = new Border();
+            shadowPlate.Width = 204;
+            shadowPlate.CornerRadius = new CornerRadius(12);
+            shadowPlate.Background = new SolidColorBrush(WpfColor.FromRgb(10, 14, 26));
             DropShadowEffect shadow = new DropShadowEffect();
-            shadow.BlurRadius = 18;
-            shadow.ShadowDepth = 0;
+            shadow.BlurRadius = 14;
+            shadow.ShadowDepth = 2;
             shadow.Opacity = 0.55;
-            shadow.Color = WpfColor.FromRgb(0, 240, 255);
-            card.Effect = shadow;
-            card.Margin = new Thickness(14);
+            shadow.Color = Colors.Black;
+            shadowPlate.Effect = shadow;
+            outer.Children.Add(shadowPlate);
+
+            Border card = new Border();
+            card.Width = 204;
+            card.CornerRadius = new CornerRadius(12);
+            card.Padding = new Thickness(12, 10, 12, 9);
+            card.Background = new SolidColorBrush(WpfColor.FromRgb(14, 10, 22));
+            card.BorderBrush = new SolidColorBrush(WpfColor.FromArgb(145, 255, 28, 247));
+            card.BorderThickness = new Thickness(1);
 
             StackPanel root = new StackPanel();
 
-            // Header
+            // Compact Header
             Grid hdr = new Grid();
-            hdr.Margin = new Thickness(0, 0, 0, 8);
+            hdr.Margin = new Thickness(0, 0, 0, 7);
             _titleText = new TextBlock();
-            _titleText.Text = "GEMINI // QUOTA HUD";
-            _titleText.Foreground = new SolidColorBrush(WpfColor.FromRgb(0, 240, 255));
-            _titleText.FontFamily = new WpfFontFamily("Consolas");
-            _titleText.FontSize = 12;
-            _titleText.FontWeight = FontWeights.Bold;
+            _titleText.Text = "Gemini Quota";
+            _titleText.Foreground = WpfBrushes.White;
+            _titleText.FontFamily = new WpfFontFamily("Segoe UI");
+            _titleText.FontSize = 11.5;
+            _titleText.FontWeight = FontWeights.SemiBold;
             hdr.Children.Add(_titleText);
 
             _statusText = new TextBlock();
-            _statusText.Text = "SYNC...";
-            _statusText.Foreground = new SolidColorBrush(WpfColor.FromRgb(255, 42, 109));
-            _statusText.FontFamily = new WpfFontFamily("Consolas");
-            _statusText.FontSize = 9.8;
+            _statusText.Text = "Sync...";
+            _statusText.Foreground = new SolidColorBrush(WpfColor.FromRgb(52, 211, 153));
+            _statusText.FontFamily = new WpfFontFamily("Segoe UI");
+            _statusText.FontSize = 9.5;
+            _statusText.FontWeight = FontWeights.SemiBold;
             _statusText.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
             _statusText.VerticalAlignment = VerticalAlignment.Center;
             hdr.Children.Add(_statusText);
@@ -1066,7 +1069,7 @@ namespace GeminiLiquidWidget
             _fiveBarTrack = BuildBar(out _fiveBarFill);
             root.Children.Add(_fiveBarTrack);
             _fiveReset = BuildSubText();
-            _fiveReset.Margin = new Thickness(0, 2, 0, 8);
+            _fiveReset.Margin = new Thickness(0, 2, 0, 7);
             root.Children.Add(_fiveReset);
 
             // Weekly section
@@ -1074,43 +1077,46 @@ namespace GeminiLiquidWidget
             _weekBarTrack = BuildBar(out _weekBarFill);
             root.Children.Add(_weekBarTrack);
             _weekReset = BuildSubText();
-            _weekReset.Margin = new Thickness(0, 2, 0, 8);
+            _weekReset.Margin = new Thickness(0, 2, 0, 6);
             root.Children.Add(_weekReset);
 
-            // Divider
+            // Subtle divider
             Border div = new Border();
             div.Height = 1;
-            div.Background = new SolidColorBrush(WpfColor.FromArgb(40, 255, 255, 255));
-            div.Margin = new Thickness(0, 0, 0, 6);
+            div.Background = new SolidColorBrush(WpfColor.FromArgb(35, 255, 255, 255));
+            div.Margin = new Thickness(0, 0, 0, 5);
             root.Children.Add(div);
 
             _footerText = new TextBlock();
             _footerText.Foreground = new SolidColorBrush(WpfColor.FromRgb(148, 163, 184));
             _footerText.FontFamily = new WpfFontFamily("Segoe UI");
-            _footerText.FontSize = 10;
-            _footerText.Text = "Click: 5H/WK  •  Drag: Move  •  Right-click: Menu";
+            _footerText.FontSize = 9.2;
+            _footerText.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
+            _footerText.Text = "Click: 5H/WK  ·  2× Click: Sync";
             root.Children.Add(_footerText);
 
             card.Child = root;
-            Content = card;
+            outer.Children.Add(card);
+            Content = outer;
         }
 
         private Grid BuildRowHeader(string label, out TextBlock lbl, out TextBlock val)
         {
             Grid g = new Grid();
-            g.Margin = new Thickness(0, 0, 0, 3);
+            g.Margin = new Thickness(0, 0, 0, 2.5);
             lbl = new TextBlock();
             lbl.Text = label;
             lbl.Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
             lbl.FontFamily = new WpfFontFamily("Segoe UI");
-            lbl.FontSize = 11.5;
+            lbl.FontSize = 10.5;
+            lbl.FontWeight = FontWeights.SemiBold;
             g.Children.Add(lbl);
 
             val = new TextBlock();
             val.Text = "--%";
             val.Foreground = WpfBrushes.White;
             val.FontFamily = new WpfFontFamily("Segoe UI");
-            val.FontSize = 11.5;
+            val.FontSize = 10.5;
             val.FontWeight = FontWeights.Bold;
             val.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
             g.Children.Add(val);
@@ -1120,18 +1126,18 @@ namespace GeminiLiquidWidget
         private Border BuildBar(out Border fill)
         {
             Border track = new Border();
-            track.Height = 6;
-            track.CornerRadius = new CornerRadius(3);
-            track.Background = new SolidColorBrush(WpfColor.FromArgb(55, 255, 255, 255));
+            track.Height = 5;
+            track.CornerRadius = new CornerRadius(2.5);
+            track.Background = new SolidColorBrush(WpfColor.FromArgb(48, 148, 163, 184));
             track.HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch;
             track.ClipToBounds = true;
 
             fill = new Border();
-            fill.Height = 6;
-            fill.CornerRadius = new CornerRadius(3);
+            fill.Height = 5;
+            fill.CornerRadius = new CornerRadius(2.5);
             fill.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
             fill.Width = 0;
-            fill.Background = new SolidColorBrush(WpfColor.FromRgb(56, 189, 248));
+            fill.Background = new SolidColorBrush(WpfColor.FromRgb(0, 224, 255));
             track.Child = fill;
             return track;
         }
@@ -1139,46 +1145,52 @@ namespace GeminiLiquidWidget
         private TextBlock BuildSubText()
         {
             TextBlock tb = new TextBlock();
-            tb.Foreground = new SolidColorBrush(WpfColor.FromRgb(148, 163, 184));
+            tb.Foreground = new SolidColorBrush(WpfColor.FromRgb(180, 196, 218));
             tb.FontFamily = new WpfFontFamily("Segoe UI");
-            tb.FontSize = 10;
+            tb.FontSize = 9.2;
             tb.Text = "Waiting for data...";
             return tb;
         }
 
         public void UpdateContent(QuotaSnapshot snap, string activeBucket, bool isRefreshing)
         {
-            double barMaxW = 220.0;
+            double barMaxW = 178.0;
             if (snap == null)
             {
-                _statusText.Text = isRefreshing ? "Syncing..." : "No data";
+                _statusText.Text = isRefreshing ? "Sync..." : "No data";
                 return;
             }
 
             if (isRefreshing)
             {
                 _statusText.Text = "Syncing...";
-                _statusText.Foreground = new SolidColorBrush(WpfColor.FromRgb(125, 211, 252));
+                _statusText.Foreground = new SolidColorBrush(WpfColor.FromRgb(204, 255, 0));
             }
             else if (!snap.Success)
             {
-                _statusText.Text = "Offline / Retry";
-                _statusText.Foreground = new SolidColorBrush(WpfColor.FromRgb(253, 164, 175));
+                _statusText.Text = "Offline";
+                _statusText.Foreground = new SolidColorBrush(WpfColor.FromRgb(255, 65, 108));
             }
             else
             {
                 TimeSpan ago = DateTime.UtcNow - snap.FetchedAtUtc;
                 if (ago.TotalSeconds < 10)
-                    _statusText.Text = "Live • just now";
+                    _statusText.Text = "● Live";
                 else if (ago.TotalMinutes < 1)
-                    _statusText.Text = "Live • " + ((int)ago.TotalSeconds) + "s ago";
+                    _statusText.Text = "● " + ((int)ago.TotalSeconds) + "s ago";
                 else
-                    _statusText.Text = "Live • " + ((int)ago.TotalMinutes) + "m ago";
-                _statusText.Foreground = new SolidColorBrush(WpfColor.FromRgb(110, 231, 183));
+                    _statusText.Text = "● " + ((int)ago.TotalMinutes) + "m ago";
+                _statusText.Foreground = new SolidColorBrush(WpfColor.FromRgb(57, 255, 20));
             }
 
-            _fiveLabel.Text = activeBucket == "5h" ? "5-Hour Limit  ●" : "5-Hour Limit";
+            _fiveLabel.Text = activeBucket == "5h" ? "5H Limit  ●" : "5H Limit";
+            _fiveLabel.Foreground = activeBucket == "5h"
+                ? new SolidColorBrush(WpfColor.FromRgb(255, 118, 248))
+                : new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
             _weekLabel.Text = activeBucket == "weekly" ? "Weekly Limit  ●" : "Weekly Limit";
+            _weekLabel.Foreground = activeBucket == "weekly"
+                ? new SolidColorBrush(WpfColor.FromRgb(255, 118, 248))
+                : new SolidColorBrush(WpfColor.FromRgb(226, 232, 240));
 
             UpdateBucket(snap.FiveHour, _fiveValue, _fiveBarFill, _fiveReset, barMaxW);
             UpdateBucket(snap.Weekly, _weekValue, _weekBarFill, _weekReset, barMaxW);
@@ -1186,7 +1198,7 @@ namespace GeminiLiquidWidget
             if (!snap.Success && !string.IsNullOrEmpty(snap.Error))
                 _footerText.Text = snap.Error;
             else
-                _footerText.Text = "Click: 5H/WK  •  Drag: Move  •  Double-click: Refresh";
+                _footerText.Text = "Click: 5H/WK  ·  2× Click: Sync";
         }
 
         private void UpdateBucket(QuotaBucket b, TextBlock val, Border fill, TextBlock resetTb, double maxW)
@@ -1202,12 +1214,25 @@ namespace GeminiLiquidWidget
             val.Text = pct.ToString("0.0", CultureInfo.InvariantCulture) + "%";
             fill.Width = Math.Max(0, Math.Min(maxW, b.RemainingFraction * maxW));
 
-            WpfColor c;
-            if (b.RemainingFraction < 0.25) c = WpfColor.FromRgb(255, 42, 109);
-            else if (b.RemainingFraction < 0.55) c = WpfColor.FromRgb(252, 238, 10);
-            else if (b.RemainingFraction < 0.85) c = WpfColor.FromRgb(0, 240, 255);
-            else c = WpfColor.FromRgb(0, 255, 179);
-            fill.Background = new SolidColorBrush(c);
+            WpfColor c1, c2;
+            if (b.RemainingFraction < 0.30)
+            {
+                c1 = WpfColor.FromRgb(255, 23, 68);
+                c2 = WpfColor.FromRgb(255, 85, 0);
+            }
+            else if (b.RemainingFraction < 0.60)
+            {
+                c1 = WpfColor.FromRgb(157, 0, 255);
+                c2 = WpfColor.FromRgb(255, 28, 247);
+            }
+            else
+            {
+                c1 = WpfColor.FromRgb(0, 214, 108);
+                c2 = WpfColor.FromRgb(57, 255, 20);
+            }
+            WpfLinearGradientBrush gb = new WpfLinearGradientBrush(c1, c2, new WpfPoint(0, 0.5), new WpfPoint(1, 0.5));
+            gb.Freeze();
+            fill.Background = gb;
 
             if (b.ResetTimeUtc != DateTime.MinValue)
             {
@@ -1215,7 +1240,7 @@ namespace GeminiLiquidWidget
                 if (rem.TotalSeconds <= 0)
                     resetTb.Text = "Refreshing soon...";
                 else
-                    resetTb.Text = "Resets in " + FormatDuration(rem) + " (" + b.ResetTimeUtc.ToLocalTime().ToString("ddd HH:mm") + ")";
+                    resetTb.Text = "Resets " + FormatDuration(rem) + " · " + b.ResetTimeUtc.ToLocalTime().ToString("ddd HH:mm");
             }
             else if (!string.IsNullOrEmpty(b.Description))
             {
@@ -1241,6 +1266,9 @@ namespace GeminiLiquidWidget
 
     internal sealed class WidgetWindow : Window
     {
+        private const int GWL_STYLE = -16;
+        private const int WS_CAPTION = 0x00C00000;
+        private const int WS_THICKFRAME = 0x00040000;
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_NOACTIVATE = 0x08000000;
@@ -1268,6 +1296,64 @@ namespace GeminiLiquidWidget
         [DllImport("user32.dll")]
         private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+        [DllImport("shell32.dll")]
+        private static extern int SHQueryUserNotificationState(out int pquns);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+        private static readonly IntPtr HWND_TOP = new IntPtr(0);
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_SHOWWINDOW = 0x0040;
+        private const uint MONITOR_DEFAULTTONEAREST = 2;
+
+        // SHQueryUserNotificationState values
+        private const int QUNS_RUNNING_D3D_FULL_SCREEN = 3;
+        private const int QUNS_PRESENTATION_MODE = 4;
+
         private const int HOTKEY_TOGGLE_LOCK = 9001;
         private const int WM_HOTKEY = 0x0312;
         private const uint WM_NULL = 0x0000;
@@ -1289,6 +1375,9 @@ namespace GeminiLiquidWidget
 
         private QuotaSnapshot _lastSnapshot;
         private bool _isFetching = false;
+        private bool _autoHiddenForFullscreen = false;
+        private bool _manuallyBroughtToFront = false;
+        private IntPtr _lastFullscreenHwnd = IntPtr.Zero;
         private DateTime _resetRefreshArmedFor = DateTime.MinValue;
 
         // Drag state
@@ -1317,7 +1406,7 @@ namespace GeminiLiquidWidget
             Topmost = _config.Topmost;
             Opacity = _config.Opacity;
             Width = _config.Size;
-            Height = Math.Round(_config.Size * 1.32);
+            Height = Math.Round(_config.Size * 0.87);
 
             _orb = new LiquidOrbControl();
             _orb.Cursor = System.Windows.Input.Cursors.Hand;
@@ -1394,6 +1483,154 @@ namespace GeminiLiquidWidget
             else
                 ex &= ~WS_EX_TRANSPARENT;
             SetWindowLong(hwnd, GWL_EXSTYLE, ex);
+            ApplyZOrder();
+        }
+
+        private void ApplyZOrder()
+        {
+            WindowInteropHelper helper = new WindowInteropHelper(this);
+            IntPtr hwnd = helper.Handle;
+            if (hwnd == IntPtr.Zero) return;
+            IntPtr target = _config.Topmost ? HWND_TOPMOST : HWND_NOTOPMOST;
+            SetWindowPos(hwnd, target, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | (_autoHiddenForFullscreen ? 0u : SWP_SHOWWINDOW));
+        }
+
+        private bool IsFullscreenAppOnSameMonitor(out IntPtr fsHwnd)
+        {
+            fsHwnd = IntPtr.Zero;
+            IntPtr myHwnd = new WindowInteropHelper(this).Handle;
+            IntPtr popupHwnd = new WindowInteropHelper(_popup).Handle;
+            IntPtr fg = GetForegroundWindow();
+
+            if (fg == IntPtr.Zero || fg == myHwnd || fg == popupHwnd)
+                return false;
+
+            // Check system-level D3D exclusive fullscreen or presentation mode (games / slideshows)
+            int quns;
+            if (SHQueryUserNotificationState(out quns) == 0)
+            {
+                if (quns == QUNS_RUNNING_D3D_FULL_SCREEN || quns == QUNS_PRESENTATION_MODE)
+                {
+                    IntPtr fgMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+                    IntPtr myMon = MonitorFromWindow(myHwnd, MONITOR_DEFAULTTONEAREST);
+                    if (myHwnd == IntPtr.Zero || fgMon == myMon)
+                    {
+                        fsHwnd = fg;
+                        return true;
+                    }
+                }
+            }
+
+            if (!IsWindowVisible(fg) || IsIconic(fg))
+                return false;
+
+            // Ignore Windows shell / desktop / taskbar windows
+            StringBuilder clsSb = new StringBuilder(128);
+            GetClassName(fg, clsSb, clsSb.Capacity);
+            string cls = clsSb.ToString();
+            if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" ||
+                cls == "Shell_SecondaryTrayWnd" || cls == "TaskListThumbnailWnd" ||
+                cls == "NotifyIconOverflowWindow" || cls == "Windows.UI.Core.CoreWindow")
+                return false;
+
+            // Check if foreground window fills the ENTIRE monitor bounds (covers taskbar = borderless game / fullscreen YouTube / Netflix / VLC)
+            RECT wr;
+            if (!GetWindowRect(fg, out wr))
+                return false;
+
+            IntPtr mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            if (mon == IntPtr.Zero)
+                return false;
+
+            // On multi-monitor setups, only hide if the fullscreen app is on the SAME monitor as this widget
+            if (myHwnd != IntPtr.Zero)
+            {
+                IntPtr widgetMon = MonitorFromWindow(myHwnd, MONITOR_DEFAULTTONEAREST);
+                if (mon != widgetMon)
+                    return false;
+            }
+
+            MONITORINFO mi = new MONITORINFO();
+            mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+            if (!GetMonitorInfo(mon, ref mi))
+                return false;
+
+            int tol = 2;
+            bool fillsMonitor =
+                wr.Left <= mi.rcMonitor.Left + tol &&
+                wr.Top <= mi.rcMonitor.Top + tol &&
+                wr.Right >= mi.rcMonitor.Right - tol &&
+                wr.Bottom >= mi.rcMonitor.Bottom - tol;
+
+            if (fillsMonitor)
+            {
+                // Distinguish true fullscreen (borderless games / F11 / YouTube / Netflix / VLC) from normal maximized apps
+                // even when Windows taskbar is set to Auto-Hide (where rcWork == rcMonitor).
+                int style = GetWindowLong(fg, GWL_STYLE);
+                bool hasTitleBarAndResizeFrame = ((style & WS_CAPTION) == WS_CAPTION) && ((style & WS_THICKFRAME) == WS_THICKFRAME);
+                if (!hasTitleBarAndResizeFrame)
+                {
+                    fsHwnd = fg;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void CheckFullscreenState()
+        {
+            if (!_config.AutoHideFullscreen)
+            {
+                if (_autoHiddenForFullscreen)
+                    RestoreFromAutoHide();
+                return;
+            }
+
+            // Don't auto-hide while the user is actively dragging or has the context menu open
+            if (_isDragging || (_trayMenu != null && _trayMenu.Visible))
+                return;
+
+            IntPtr fsHwnd;
+            bool isFs = IsFullscreenAppOnSameMonitor(out fsHwnd);
+
+            if (isFs)
+            {
+                // Respect a manual "Show Widget" override only until the user switches to a different fullscreen app
+                if (_manuallyBroughtToFront && fsHwnd == _lastFullscreenHwnd)
+                    return;
+
+                _manuallyBroughtToFront = false;
+                _lastFullscreenHwnd = fsHwnd;
+
+                if (!_autoHiddenForFullscreen)
+                {
+                    _autoHiddenForFullscreen = true;
+                    _popup.Hide();
+                    _animTimer.Stop(); // Pause 60 FPS loop to save GPU/CPU/battery during games & videos
+                    Hide();
+                    Program.LogError("Auto-hidden for fullscreen app hwnd=" + fsHwnd);
+                    UpdateTrayTooltip();
+                }
+            }
+            else
+            {
+                _manuallyBroughtToFront = false;
+                _lastFullscreenHwnd = IntPtr.Zero;
+                if (_autoHiddenForFullscreen)
+                    RestoreFromAutoHide();
+            }
+        }
+
+        private void RestoreFromAutoHide()
+        {
+            _autoHiddenForFullscreen = false;
+            Show();
+            ApplyZOrder();
+            _frameWatch.Restart();
+            _animTimer.Start();
+            _orb.TriggerRipple();
+            Program.LogError("Restored from fullscreen auto-hide.");
+            UpdateTrayTooltip();
         }
 
         private void RestorePosition()
@@ -1430,6 +1667,8 @@ namespace GeminiLiquidWidget
 
         private void OnSecondTick(object sender, EventArgs e)
         {
+            CheckFullscreenState();
+
             if (_popup.IsVisible)
             {
                 _popup.UpdateContent(_lastSnapshot, _config.ActiveBucket, _isFetching);
@@ -1516,7 +1755,7 @@ namespace GeminiLiquidWidget
             double cy = Top + Height * 0.5;
             _config.Size = size;
             Width = size;
-            Height = Math.Round(size * 1.32);
+            Height = Math.Round(size * 0.87);
             Left = cx - Width * 0.5;
             Top = cy - Height * 0.5;
             _config.X = Left;
@@ -1539,8 +1778,55 @@ namespace GeminiLiquidWidget
             _config.Topmost = !_config.Topmost;
             Topmost = _config.Topmost;
             _popup.Topmost = _config.Topmost;
+            ApplyZOrder();
             _config.Save();
             SyncMenuCheckmarks();
+            if (!_config.Topmost && _trayIcon != null)
+            {
+                _trayIcon.ShowBalloonTip(3000, "Gemini Quota Widget",
+                    "Always on Top is OFF (widget sits on desktop behind open windows). Double-click the tray icon anytime to bring it back.",
+                    System.Windows.Forms.ToolTipIcon.Info);
+            }
+            Program.LogError("Topmost toggled to " + _config.Topmost);
+        }
+
+        private void ToggleAutoHideFullscreen()
+        {
+            _config.AutoHideFullscreen = !_config.AutoHideFullscreen;
+            _config.Save();
+            CheckFullscreenState();
+            SyncMenuCheckmarks();
+            Program.LogError("AutoHideFullscreen toggled to " + _config.AutoHideFullscreen);
+        }
+
+        private void BringToFront()
+        {
+            // Force visible, Always on Top, safe opacity, and on-screen bounds
+            _manuallyBroughtToFront = true;
+            _autoHiddenForFullscreen = false;
+            _config.Topmost = true;
+            Topmost = true;
+            _popup.Topmost = true;
+            if (_config.Opacity < 0.55)
+            {
+                _config.Opacity = 0.98;
+                Opacity = 0.98;
+            }
+            RestorePosition();
+            Show();
+            if (WindowState == WindowState.Minimized)
+                WindowState = WindowState.Normal;
+            WindowInteropHelper helper = new WindowInteropHelper(this);
+            IntPtr hwnd = helper.Handle;
+            if (hwnd != IntPtr.Zero)
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            _frameWatch.Restart();
+            if (!_animTimer.IsEnabled) _animTimer.Start();
+            _config.Save();
+            SyncMenuCheckmarks();
+            _orb.TriggerRipple();
+            UpdateTrayTooltip();
+            Program.LogError("Brought widget to front (Topmost=True).");
         }
 
         private void ToggleClickThrough()
@@ -1571,9 +1857,7 @@ namespace GeminiLiquidWidget
             Top = work.Bottom - Height - 32;
             _config.X = Left;
             _config.Y = Top;
-            _config.Save();
-            Show();
-            _orb.TriggerRipple();
+            BringToFront();
         }
 
         private void RunFillDemo()
@@ -1709,15 +1993,15 @@ namespace GeminiLiquidWidget
 
         private void PositionPopup()
         {
-            double popW = 272;
-            double popH = 196;
+            double popW = 228;
+            double popH = 152;
             Rect work = SystemParameters.WorkArea;
 
             double px = Left + (Width - popW) * 0.5;
-            double py = Top - popH - 6;
+            double py = Top - popH - 2;
 
             if (py < work.Top + 4)
-                py = Top + Height + 6;
+                py = Top + Height + 2;
             if (px < work.Left + 4)
                 px = work.Left + 4;
             if (px + popW > work.Right - 4)
@@ -1728,7 +2012,7 @@ namespace GeminiLiquidWidget
         }
 
         // Unified WinForms Context Menu (used for both right-click on widget and system tray icon)
-        private System.Windows.Forms.ToolStripMenuItem _t5h, _tWk, _tTop, _tLock, _tStartup;
+        private System.Windows.Forms.ToolStripMenuItem _t5h, _tWk, _tTop, _tAutoHide, _tLock, _tStartup;
         private System.Windows.Forms.ToolStripMenuItem _tS108, _tS140, _tS180, _tO100, _tO85, _tO70, _tO55;
 
         private void BuildTrayIcon()
@@ -1739,6 +2023,12 @@ namespace GeminiLiquidWidget
             {
                 SyncMenuCheckmarks();
             };
+
+            System.Windows.Forms.ToolStripMenuItem tShow = new System.Windows.Forms.ToolStripMenuItem("Show / Bring to Front");
+            tShow.Font = new System.Drawing.Font(tShow.Font, System.Drawing.FontStyle.Bold);
+            tShow.Click += delegate { Dispatcher.Invoke(new Action(BringToFront)); };
+            _trayMenu.Items.Add(tShow);
+            _trayMenu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
 
             _t5h = new System.Windows.Forms.ToolStripMenuItem("Show 5-Hour Limit");
             _t5h.Click += delegate { Dispatcher.Invoke(new Action(delegate { SwitchBucket("5h"); })); };
@@ -1756,17 +2046,21 @@ namespace GeminiLiquidWidget
             _tTop.Click += delegate { Dispatcher.Invoke(new Action(ToggleTopmost)); };
             _trayMenu.Items.Add(_tTop);
 
+            _tAutoHide = new System.Windows.Forms.ToolStripMenuItem("Auto-Hide in Fullscreen / Games");
+            _tAutoHide.Click += delegate { Dispatcher.Invoke(new Action(ToggleAutoHideFullscreen)); };
+            _trayMenu.Items.Add(_tAutoHide);
+
             _tLock = new System.Windows.Forms.ToolStripMenuItem("Click-Through Lock (Ctrl+Alt+G)");
             _tLock.Click += delegate { Dispatcher.Invoke(new Action(ToggleClickThrough)); };
             _trayMenu.Items.Add(_tLock);
 
             System.Windows.Forms.ToolStripMenuItem tSize = new System.Windows.Forms.ToolStripMenuItem("Size");
-            _tS108 = new System.Windows.Forms.ToolStripMenuItem("Small (108 x 143)");
-            _tS108.Click += delegate { Dispatcher.Invoke(new Action(delegate { SetSizePreset(108); })); };
-            _tS140 = new System.Windows.Forms.ToolStripMenuItem("Medium (140 x 185)");
-            _tS140.Click += delegate { Dispatcher.Invoke(new Action(delegate { SetSizePreset(140); })); };
-            _tS180 = new System.Windows.Forms.ToolStripMenuItem("Large (180 x 238)");
-            _tS180.Click += delegate { Dispatcher.Invoke(new Action(delegate { SetSizePreset(180); })); };
+            _tS108 = new System.Windows.Forms.ToolStripMenuItem("Small (136 x 118)");
+            _tS108.Click += delegate { Dispatcher.Invoke(new Action(delegate { SetSizePreset(136); })); };
+            _tS140 = new System.Windows.Forms.ToolStripMenuItem("Medium (164 x 143)");
+            _tS140.Click += delegate { Dispatcher.Invoke(new Action(delegate { SetSizePreset(164); })); };
+            _tS180 = new System.Windows.Forms.ToolStripMenuItem("Large (208 x 181)");
+            _tS180.Click += delegate { Dispatcher.Invoke(new Action(delegate { SetSizePreset(208); })); };
             tSize.DropDownItems.Add(_tS108);
             tSize.DropDownItems.Add(_tS140);
             tSize.DropDownItems.Add(_tS180);
@@ -1798,11 +2092,11 @@ namespace GeminiLiquidWidget
             _trayMenu.Items.Add("Exit", null, delegate { Dispatcher.Invoke(new Action(Close)); });
 
             _trayIcon = new System.Windows.Forms.NotifyIcon();
-            _trayIcon.Icon = CreateOrbTrayIcon(System.Drawing.Color.FromArgb(0, 240, 255));
+            _trayIcon.Icon = CreateOrbTrayIcon(System.Drawing.Color.FromArgb(255, 28, 247));
             _trayIcon.Text = "Gemini Liquid Quota";
             _trayIcon.ContextMenuStrip = _trayMenu;
             _trayIcon.Visible = true;
-            _trayIcon.DoubleClick += delegate { Dispatcher.Invoke(new Action(ResetPosition)); };
+            _trayIcon.DoubleClick += delegate { Dispatcher.Invoke(new Action(BringToFront)); };
 
             SyncMenuCheckmarks();
         }
@@ -1813,13 +2107,11 @@ namespace GeminiLiquidWidget
             double frac = _config.ActiveBucket == "weekly"
                 ? _lastSnapshot.Weekly.RemainingFraction
                 : _lastSnapshot.FiveHour.RemainingFraction;
-            System.Drawing.Color col = frac < 0.25
-                ? System.Drawing.Color.FromArgb(255, 42, 109)
-                : (frac < 0.55
-                    ? System.Drawing.Color.FromArgb(252, 238, 10)
-                    : (frac < 0.85
-                        ? System.Drawing.Color.FromArgb(0, 240, 255)
-                        : System.Drawing.Color.FromArgb(0, 255, 179)));
+            System.Drawing.Color col = frac < 0.30
+                ? System.Drawing.Color.FromArgb(255, 23, 68)
+                : (frac < 0.60
+                    ? System.Drawing.Color.FromArgb(255, 28, 247)
+                    : System.Drawing.Color.FromArgb(57, 255, 20));
             System.Drawing.Icon old = _trayIcon.Icon;
             _trayIcon.Icon = CreateOrbTrayIcon(col);
             if (old != null) old.Dispose();
@@ -1829,7 +2121,11 @@ namespace GeminiLiquidWidget
         {
             if (_trayIcon == null) return;
             string txt;
-            if (_lastSnapshot != null && _lastSnapshot.Success)
+            if (_autoHiddenForFullscreen)
+            {
+                txt = "Gemini Quota — Hidden (Fullscreen)";
+            }
+            else if (_lastSnapshot != null && _lastSnapshot.Success)
             {
                 string f5 = _lastSnapshot.FiveHour.HasData ? Math.Round(_lastSnapshot.FiveHour.RemainingFraction * 100) + "%" : "--";
                 string fw = _lastSnapshot.Weekly.HasData ? Math.Round(_lastSnapshot.Weekly.RemainingFraction * 100) + "%" : "--";
@@ -1895,10 +2191,11 @@ namespace GeminiLiquidWidget
             if (_t5h != null) _t5h.Checked = is5;
             if (_tWk != null) _tWk.Checked = !is5;
             if (_tTop != null) _tTop.Checked = _config.Topmost;
+            if (_tAutoHide != null) _tAutoHide.Checked = _config.AutoHideFullscreen;
             if (_tLock != null) _tLock.Checked = _config.ClickThrough;
-            if (_tS108 != null) _tS108.Checked = _config.Size == 108;
-            if (_tS140 != null) _tS140.Checked = _config.Size == 140;
-            if (_tS180 != null) _tS180.Checked = _config.Size == 180;
+            if (_tS108 != null) _tS108.Checked = _config.Size == 136;
+            if (_tS140 != null) _tS140.Checked = _config.Size == 164;
+            if (_tS180 != null) _tS180.Checked = _config.Size == 208;
             if (_tO100 != null) _tO100.Checked = Math.Abs(_config.Opacity - 1.0) < 0.03;
             if (_tO85 != null) _tO85.Checked = Math.Abs(_config.Opacity - 0.85) < 0.03;
             if (_tO70 != null) _tO70.Checked = Math.Abs(_config.Opacity - 0.70) < 0.03;
