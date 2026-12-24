@@ -1,0 +1,15 @@
+# Compiled binaries
+*.exe
+*.dll
+*.pdb
+
+# Local runtime state & logs
+config.json
+widget.log
+*.log
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+.vs/
+.vscode/
